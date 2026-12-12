@@ -23,6 +23,8 @@ import { parse } from '../src/parser/parser.ts';
 import { TokenKind } from '../src/parser/token.ts';
 // RED: this module does not exist yet — implementation (Phase 3) creates it.
 import { formatSource, DEFAULT_FORMAT_OPTIONS } from '../src/format/formatter.ts';
+import { DEFAULT_FORMAT_SETTINGS, formatRange } from '../src/providers/formatting.ts';
+import { Position, Range, type TextEdit } from 'vscode-languageserver-types';
 
 let passed = 0;
 function test(name: string, fn: () => void): void {
@@ -100,6 +102,65 @@ test('normalizes assignment spacing', () => {
 
 test('empty input yields empty output', () => {
   assert.equal(fmt(''), '');
+});
+
+test('range formatting formats an in-class method without touching siblings (#117)', () => {
+  const src = [
+    'Object subclass: Messy [',
+    '    sum [ ^a+b ]',
+    '    other [ ^x+y ]',
+    ']',
+  ].join('\n');
+  const lsp = { tabSize: 4, insertSpaces: true };
+  const edits = formatRange(src, Range.create(Position.create(1, 0), Position.create(1, 16)), lsp, DEFAULT_FORMAT_SETTINGS);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].range.start.line, 1);
+  assert.equal(edits[0].range.end.line, 1);
+  assert.equal(edits[0].newText, '    sum [^a + b]');
+
+  // Applying the edit formats only line 1 and leaves line 2 untouched.
+  const lines = src.split('\n');
+  lines[1] = edits[0].newText;
+  const after = lines.join('\n');
+  assert.ok(after.includes('    other [ ^x+y ]'));
+
+  // Idempotent on the selected range.
+  const second = formatRange(after, Range.create(Position.create(1, 0), Position.create(1, 18)), lsp, DEFAULT_FORMAT_SETTINGS);
+  assert.deepEqual(second, []);
+});
+
+test('range formatting supports blockStyle expand on an in-class method (#117)', () => {
+  const src = [
+    'Object subclass: Messy [',
+    '    sum [ | t | t:=a+b. ^t ]',
+    '    other [ ^x+y ]',
+    ']',
+  ].join('\n');
+  const lsp = { tabSize: 4, insertSpaces: true };
+  const edits = formatRange(
+    src,
+    Range.create(Position.create(1, 0), Position.create(1, 28)),
+    lsp,
+    { ...DEFAULT_FORMAT_SETTINGS, blockStyle: 'expand' },
+  );
+  assert.equal(edits.length, 1);
+  assert.ok(edits[0].newText.includes('\n'));
+  assert.ok(edits[0].newText.includes('t := a + b.'));
+});
+
+test('range formatting stays non-destructive when the document has a parse error (#117)', () => {
+  const broken = [
+    'Object subclass: Broken [',
+    '    sum [ ^a+b ]',
+    '    oops [ ^1',
+  ].join('\n');
+  const edits: TextEdit[] = formatRange(
+    broken,
+    Range.create(Position.create(1, 0), Position.create(1, 16)),
+    { tabSize: 4, insertSpaces: true },
+    DEFAULT_FORMAT_SETTINGS,
+  );
+  assert.deepEqual(edits, []);
 });
 
 // Local-only gate: the invariants must also hold across the whole kernel corpus.
