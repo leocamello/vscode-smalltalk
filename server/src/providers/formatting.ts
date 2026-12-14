@@ -7,6 +7,8 @@
 
 import { Position, Range, TextEdit, type FormattingOptions } from 'vscode-languageserver-types';
 import { formatSource, lineIndentDepth, type FormatOptions } from '../format/formatter';
+import { tokenize } from '../parser/lexer';
+import { TokenKind } from '../parser/token';
 
 /** Resolved `smalltalk.format.*` settings (see package.json contributes). */
 export interface FormatSettings {
@@ -62,7 +64,8 @@ export function formatDocument(text: string, lsp: FormattingOptions, settings: F
   return [TextEdit.replace(Range.create(Position.create(0, 0), endPosition(text)), formatted)];
 }
 
-/** Range formatting: format the selected whole-line span standalone; edits stay within it. */
+/** Range formatting: format the whole document for full parse/indent context, then
+ *  project only the formatted lines corresponding to the requested range (#117). */
 export function formatRange(
   text: string,
   range: Range,
@@ -70,21 +73,79 @@ export function formatRange(
   settings: FormatSettings,
 ): TextEdit[] {
   const eol = eolOf(text);
-  const lines = text.split(eol);
+  const origLines = text.split(eol);
   const startLine = Math.max(0, range.start.line);
   // A selection ending at column 0 of a later line does not include that line.
   let endLine = range.end.line;
   if (range.end.character === 0 && endLine > startLine) endLine -= 1;
-  endLine = Math.min(endLine, lines.length - 1);
+  endLine = Math.min(endLine, origLines.length - 1);
   if (endLine < startLine) return [];
 
-  const span = lines.slice(startLine, endLine + 1).join(eol);
-  const formatted = formatSource(span, toFormatOptions(lsp, settings));
-  if (formatted === span) return [];
+  const fullFormatted = formatSource(text, toFormatOptions(lsp, settings));
+  if (fullFormatted === text) return [];
+
+  // Map the selected lines through the invariant non-EOF token stream so
+  // in-class methods, blocks, and multi-line expansions keep full context.
+  const origTokens = tokenize(text).tokens.filter((t) => t.kind !== TokenKind.EOF);
+  const fmtTokens = tokenize(fullFormatted).tokens.filter((t) => t.kind !== TokenKind.EOF);
+  if (origTokens.length !== fmtTokens.length) return [];
+
+  let firstIdx = -1;
+  let lastIdx = -1;
+  for (let i = 0; i < origTokens.length; i++) {
+    const tok = origTokens[i];
+    if (!tok || tok.endPos.line < startLine || tok.startPos.line > endLine) continue;
+    if (firstIdx === -1) firstIdx = i;
+    lastIdx = i;
+  }
+  if (firstIdx === -1) return [];
+
+  // Widen the token span until its lines hold no other token, in the original
+  // or the formatted text: the edit swaps whole lines, so a line shared with a
+  // token outside the span would drop or duplicate that token. Blank lines
+  // selected before the first token or after the last are left alone, as
+  // whole-document formatting keeps them.
+  const line = (toks: typeof origTokens, i: number, end: boolean): number => {
+    const t = toks[i];
+    return t ? (end ? t.endPos.line : t.startPos.line) : -1;
+  };
+  for (let changed = true; changed; ) {
+    changed = false;
+    while (
+      firstIdx > 0 &&
+      (line(origTokens, firstIdx - 1, true) >= line(origTokens, firstIdx, false) ||
+        line(fmtTokens, firstIdx - 1, true) >= line(fmtTokens, firstIdx, false))
+    ) {
+      firstIdx--;
+      changed = true;
+    }
+    while (
+      lastIdx < origTokens.length - 1 &&
+      (line(origTokens, lastIdx + 1, false) <= line(origTokens, lastIdx, true) ||
+        line(fmtTokens, lastIdx + 1, false) <= line(fmtTokens, lastIdx, true))
+    ) {
+      lastIdx++;
+      changed = true;
+    }
+  }
+
+  const replaceStartLine = line(origTokens, firstIdx, false);
+  const replaceEndLine = line(origTokens, lastIdx, true);
+  const fmtLines = fullFormatted.split(eolOf(fullFormatted));
+  const fmtStartLine = line(fmtTokens, firstIdx, false);
+  const fmtEndLine = line(fmtTokens, lastIdx, true);
+
+  const origSlice = origLines.slice(replaceStartLine, replaceEndLine + 1).join(eol);
+  const fmtSlice = fmtLines.slice(fmtStartLine, fmtEndLine + 1).join(eol);
+  if (fmtSlice === origSlice) return [];
+
   return [
     TextEdit.replace(
-      Range.create(Position.create(startLine, 0), Position.create(endLine, (lines[endLine] ?? '').length)),
-      formatted,
+      Range.create(
+        Position.create(replaceStartLine, 0),
+        Position.create(replaceEndLine, (origLines[replaceEndLine] ?? '').length),
+      ),
+      fmtSlice,
     ),
   ];
 }
