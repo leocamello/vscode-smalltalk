@@ -163,6 +163,28 @@ test('range formatting stays non-destructive when the document has a parse error
   assert.deepEqual(edits, []);
 });
 
+test('range formatting keeps blank lines selected around a method (#117)', () => {
+  const src = [
+    'Object subclass: Messy [',
+    '    a [ ^1+1 ]',
+    '',
+    '    b [ ^2+2 ]',
+    ']',
+  ].join('\n');
+  const lsp = { tabSize: 4, insertSpaces: true };
+  // Lines 1-2: the method and the blank line after it.
+  const edits = formatRange(src, Range.create(Position.create(1, 0), Position.create(2, 0)), lsp, DEFAULT_FORMAT_SETTINGS);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].range.start.line, 1);
+  assert.equal(edits[0].range.end.line, 1);
+  assert.equal(edits[0].newText, '    a [^1 + 1]');
+  // Lines 2-3: the blank line before a method and the method.
+  const before = formatRange(src, Range.create(Position.create(2, 0), Position.create(3, 14)), lsp, DEFAULT_FORMAT_SETTINGS);
+  assert.equal(before.length, 1);
+  assert.equal(before[0].range.start.line, 3);
+  assert.equal(before[0].newText, '    b [^2 + 2]');
+});
+
 // Local-only gate: the invariants must also hold across the whole kernel corpus.
 const KERNEL_DIR = path.join(process.cwd(), '../smalltalk-3.2.5/kernel');
 if (!fs.existsSync(KERNEL_DIR)) {

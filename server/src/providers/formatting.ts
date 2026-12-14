@@ -100,18 +100,40 @@ export function formatRange(
   }
   if (firstIdx === -1) return [];
 
-  const origFirst = origTokens[firstIdx];
-  const origLast = origTokens[lastIdx];
-  const fmtFirst = fmtTokens[firstIdx];
-  const fmtLast = fmtTokens[lastIdx];
-  if (!origFirst || !origLast || !fmtFirst || !fmtLast) return [];
+  // Widen the token span until its lines hold no other token, in the original
+  // or the formatted text: the edit swaps whole lines, so a line shared with a
+  // token outside the span would drop or duplicate that token. Blank lines
+  // selected before the first token or after the last are left alone, as
+  // whole-document formatting keeps them.
+  const line = (toks: typeof origTokens, i: number, end: boolean): number => {
+    const t = toks[i];
+    return t ? (end ? t.endPos.line : t.startPos.line) : -1;
+  };
+  for (let changed = true; changed; ) {
+    changed = false;
+    while (
+      firstIdx > 0 &&
+      (line(origTokens, firstIdx - 1, true) >= line(origTokens, firstIdx, false) ||
+        line(fmtTokens, firstIdx - 1, true) >= line(fmtTokens, firstIdx, false))
+    ) {
+      firstIdx--;
+      changed = true;
+    }
+    while (
+      lastIdx < origTokens.length - 1 &&
+      (line(origTokens, lastIdx + 1, false) <= line(origTokens, lastIdx, true) ||
+        line(fmtTokens, lastIdx + 1, false) <= line(fmtTokens, lastIdx, true))
+    ) {
+      lastIdx++;
+      changed = true;
+    }
+  }
 
-  const replaceStartLine = Math.min(startLine, origFirst.startPos.line);
-  const replaceEndLine = Math.max(endLine, origLast.endPos.line);
-
+  const replaceStartLine = line(origTokens, firstIdx, false);
+  const replaceEndLine = line(origTokens, lastIdx, true);
   const fmtLines = fullFormatted.split(eolOf(fullFormatted));
-  const fmtStartLine = fmtFirst.startPos.line;
-  const fmtEndLine = fmtLast.endPos.line;
+  const fmtStartLine = line(fmtTokens, firstIdx, false);
+  const fmtEndLine = line(fmtTokens, lastIdx, true);
 
   const origSlice = origLines.slice(replaceStartLine, replaceEndLine + 1).join(eol);
   const fmtSlice = fmtLines.slice(fmtStartLine, fmtEndLine + 1).join(eol);
